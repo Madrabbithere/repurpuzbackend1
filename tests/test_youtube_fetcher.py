@@ -4,6 +4,7 @@ from youtube_fetcher import (
     ChannelFetchError,
     build_high_quality_thumbnail,
     direct_channel_id_from_url,
+    is_youtube_block_or_consent_page,
     normalize_channel_input,
     parse_channel_id_from_html,
     parse_handle_from_url,
@@ -34,6 +35,26 @@ def test_parse_channel_id_from_html_external_id():
 def test_parse_channel_id_from_html_meta():
     page_html = '<meta itemprop="channelId" content="UC123456789">'
     assert parse_channel_id_from_html(page_html) == "UC123456789"
+
+
+def test_parse_channel_id_from_escaped_channel_url():
+    page_html = (
+        r'{"url":"https:\/\/www.youtube.com\/channel\/UC_x5XG1OV2P6uZZ5FSM9Ttw"}'
+    )
+    assert parse_channel_id_from_html(page_html) == "UC_x5XG1OV2P6uZZ5FSM9Ttw"
+
+
+def test_parse_channel_id_from_escaped_feed_url():
+    page_html = (
+        r'{"url":"\/feeds\/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw"}'
+    )
+    assert parse_channel_id_from_html(page_html) == "UC_x5XG1OV2P6uZZ5FSM9Ttw"
+
+
+def test_detects_youtube_block_page():
+    assert is_youtube_block_or_consent_page(
+        "Before you continue to YouTube, enable JavaScript and cookies"
+    )
 
 
 def test_parse_rss_videos_uses_maxres_thumbnail():

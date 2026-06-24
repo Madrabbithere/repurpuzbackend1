@@ -150,18 +150,44 @@ def request_with_retries(
 
 
 def parse_channel_id_from_html(page_html: str) -> str | None:
+    html_variants = {
+        page_html,
+        html.unescape(page_html),
+        page_html.replace("\\/", "/").replace("\\u0026", "&"),
+        html.unescape(page_html)
+        .replace("\\/", "/")
+        .replace("\\u0026", "&"),
+    }
     patterns = [
         r'"externalId"\s*:\s*"(UC[^"]+)"',
         r'"browseId"\s*:\s*"(UC[^"]+)"',
         r'"channelId"\s*:\s*"(UC[^"]+)"',
         r'<meta\s+itemprop="channelId"\s+content="(UC[^"]+)"',
         r'https://www\.youtube\.com/channel/(UC[0-9A-Za-z_-]+)',
+        r'/channel/(UC[0-9A-Za-z_-]+)',
+        r'[?&]channel_id=(UC[0-9A-Za-z_-]+)',
+        r'feeds/videos\.xml\?channel_id=(UC[0-9A-Za-z_-]+)',
     ]
-    for pattern in patterns:
-        match = re.search(pattern, page_html)
-        if match:
-            return match.group(1)
+    for html_variant in html_variants:
+        for pattern in patterns:
+            match = re.search(pattern, html_variant)
+            if match:
+                return match.group(1)
     return None
+
+
+def is_youtube_block_or_consent_page(page_html: str) -> bool:
+    lowered = page_html.lower()
+    return any(
+        marker in lowered
+        for marker in [
+            "our systems have detected unusual traffic",
+            "consent.youtube.com",
+            "before you continue to youtube",
+            "enable javascript and cookies",
+            "sorry, you have been blocked",
+        ]
+    )
 
 
 def parse_channel_title_from_html(page_html: str) -> str | None:
@@ -231,6 +257,20 @@ def resolve_channel_from_page(
     page_html = response.text
     channel_id = parse_channel_id_from_html(page_html)
     if not channel_id:
+        if is_youtube_block_or_consent_page(page_html):
+            raise ChannelFetchError(
+                "channel_page_blocked",
+                "YouTube blocked the channel page request.",
+                502,
+            )
+
+        page_title = parse_channel_title_from_html(page_html)
+        logger.warning(
+            "[channel_page] channel id missing; title=%s url=%s html_prefix=%s",
+            page_title,
+            normalized_url,
+            page_html[:300].replace("\n", " ").replace("\r", " "),
+        )
         raise ChannelFetchError(
             "channel_id_not_found",
             "We could not find a channel ID on this YouTube page.",
