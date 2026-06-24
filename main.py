@@ -7,6 +7,7 @@ from fastapi.responses import PlainTextResponse
 from youtube_transcript_api import YouTubeTranscriptApi
 from youtube_transcript_api.proxies import GenericProxyConfig
 from pydantic import BaseModel
+from youtube_fetcher import ChannelFetchError, build_channel_preview, build_proxy_config
 
 # Configure logging to stdout for Railway
 logging.basicConfig(
@@ -18,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 # Log startup info
 logger.info("=" * 50)
-logger.info("Starting YouTube Transcript Service")
+logger.info("Starting Repurpuz YouTube Fetch Service")
 logger.info(f"Python version: {sys.version}")
 logger.info(f"PORT env: {os.getenv('PORT', 'not set')}")
 logger.info(f"ALLOWED_ORIGINS env: {os.getenv('ALLOWED_ORIGINS', 'not set')}")
@@ -41,7 +42,7 @@ if proxy_username and proxy_password:
 else:
     logger.warning("No proxy configured - requests will use server IP")
 
-app = FastAPI(title="YouTube Transcript Service")
+app = FastAPI(title="Repurpuz YouTube Fetch Service")
 
 # Get allowed origins from environment or use defaults
 allowed_origins_str = os.getenv(
@@ -61,6 +62,10 @@ app.add_middleware(
 
 class TranscriptRequest(BaseModel):
     videoId: str
+
+class ChannelPreviewRequest(BaseModel):
+    channelUrl: str
+    limit: int = 12
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
@@ -105,21 +110,64 @@ def get_transcript(req: TranscriptRequest):
     logger.error(f"[Transcript Error] All {max_retries} attempts failed for video: {req.videoId}, Last error: {error_type}: {error_msg}")
     raise HTTPException(status_code=500, detail=f"{error_type}: {error_msg}")
 
+@app.post("/channel/preview")
+def channel_preview(req: ChannelPreviewRequest):
+    """Resolve a YouTube channel and return recent videos using scraping/RSS."""
+    logger.info(f"[Channel Preview] Received request for: {req.channelUrl}")
+    try:
+        limit = max(1, min(req.limit, 50))
+        result = build_channel_preview(
+            req.channelUrl,
+            proxies=build_proxy_config(),
+            limit=limit,
+        )
+        logger.info(
+            "[Channel Preview] Success for channel %s with %s videos",
+            result["channel"].get("channelId"),
+            len(result.get("videos", [])),
+        )
+        return result
+    except ChannelFetchError as e:
+        logger.warning(
+            "[Channel Preview Error] Code: %s, URL: %s, Message: %s",
+            e.code,
+            req.channelUrl,
+            e.message,
+        )
+        return {
+            "ok": False,
+            "code": e.code,
+            "message": e.message,
+        }
+    except Exception as e:
+        error_type = type(e).__name__
+        logger.exception(
+            "[Channel Preview Error] Unexpected failure for URL %s: %s",
+            req.channelUrl,
+            e,
+        )
+        return {
+            "ok": False,
+            "code": "channel_lookup_failed",
+            "message": f"{error_type}: Could not fetch this channel right now.",
+        }
+
 @app.get("/health")
 def health():
     """Health check endpoint."""
     logger.info("[Health] Health check requested")
-    return {"status": "ok", "service": "youtube-transcript"}
+    return {"status": "ok", "service": "repurpuz-youtube-fetch"}
 
 @app.get("/")
 def root():
     """Root endpoint with API info."""
     logger.info("[Root] API info requested")
     return {
-        "service": "YouTube Transcript API",
+        "service": "Repurpuz YouTube Fetch API",
         "status": "running",
         "endpoints": {
             "POST /transcript": "Fetch transcript as plain text (body: {videoId: 'xxx'})",
+            "POST /channel/preview": "Fetch YouTube channel preview and recent videos",
             "GET /health": "Health check"
         }
     }

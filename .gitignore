@@ -19,6 +19,10 @@ Thumbs.db
 
 # Logs
 *.log
+.pytest_cache/
 
 # Environment variables
 .env
+
+# Git worktrees
+.worktrees/
