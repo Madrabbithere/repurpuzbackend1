@@ -5,7 +5,9 @@ from youtube_fetcher import (
     build_high_quality_thumbnail,
     direct_channel_id_from_url,
     is_youtube_block_or_consent_page,
+    map_ytdlp_preview,
     normalize_channel_input,
+    normalize_channel_videos_url,
     parse_channel_id_from_html,
     parse_handle_from_url,
     parse_rss_videos,
@@ -14,6 +16,18 @@ from youtube_fetcher import (
 
 def test_normalize_handle_input():
     assert normalize_channel_input("@repurpuzai") == "https://www.youtube.com/@repurpuzai"
+
+
+def test_normalize_channel_videos_url_appends_videos_tab():
+    assert (
+        normalize_channel_videos_url("https://www.youtube.com/@repurpuzai")
+        == "https://www.youtube.com/@repurpuzai/videos"
+    )
+    assert normalize_channel_videos_url("@repurpuzai") == "https://www.youtube.com/@repurpuzai/videos"
+    assert (
+        normalize_channel_videos_url("https://www.youtube.com/@repurpuzai/videos")
+        == "https://www.youtube.com/@repurpuzai/videos"
+    )
 
 
 def test_direct_channel_id_from_url():
@@ -92,6 +106,55 @@ def test_parse_rss_videos_uses_maxres_thumbnail():
             "publishedAt": "2026-06-15T00:00:00+00:00",
             "updatedAt": "2026-06-15T01:00:00+00:00",
             "description": "Video description",
+        }
+    ]
+
+
+def test_map_ytdlp_preview_returns_channel_and_high_quality_video_thumbnails():
+    info = {
+        "id": "UCabc123",
+        "channel_id": "UCabc123",
+        "channel": "Repurpuz",
+        "title": "Repurpuz - Videos",
+        "webpage_url": "https://www.youtube.com/@repurpuzai/videos",
+        "thumbnails": [
+            {"url": "https://yt3.ggpht.com/small"},
+            {"url": "https://yt3.ggpht.com/large"},
+        ],
+        "entries": [
+            {
+                "id": "video123",
+                "title": "Video title",
+                "url": "https://www.youtube.com/watch?v=video123",
+                "duration": 123,
+                "upload_date": "20260615",
+                "description": "Video description",
+                "thumbnails": [{"url": "https://i.ytimg.com/vi/video123/hqdefault.jpg"}],
+            }
+        ],
+    }
+
+    preview = map_ytdlp_preview(info, "https://www.youtube.com/@repurpuzai/videos")
+
+    assert preview["source"] == "yt_dlp"
+    assert preview["channel"] == {
+        "channelId": "UCabc123",
+        "title": "Repurpuz",
+        "handle": "@repurpuzai",
+        "thumbnailUrl": "https://yt3.ggpht.com/large",
+        "url": "https://www.youtube.com/channel/UCabc123",
+        "source": "yt_dlp",
+    }
+    assert preview["videos"] == [
+        {
+            "videoId": "video123",
+            "title": "Video title",
+            "url": "https://www.youtube.com/watch?v=video123",
+            "thumbnailUrl": build_high_quality_thumbnail("video123"),
+            "publishedAt": "2026-06-15T00:00:00+00:00",
+            "updatedAt": None,
+            "description": "Video description",
+            "durationSeconds": 123,
         }
     ]
 
