@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from xml.etree import ElementTree
 
 import requests
+import yt_dlp
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,15 @@ def extract_video_id(url: str) -> str | None:
 
 def build_high_quality_thumbnail(video_id: str) -> str:
     return f"https://i.ytimg.com/vi/{video_id}/maxresdefault.jpg"
+
+
+def normalize_channel_videos_url(channel_url: str) -> str:
+    normalized_url = normalize_channel_input(channel_url)
+    parsed = urlparse(normalized_url)
+    path = parsed.path.rstrip("/")
+    if path.endswith("/videos"):
+        return normalized_url
+    return parsed._replace(path=f"{path}/videos").geturl()
 
 
 def direct_channel_id_from_url(channel_url: str) -> str | None:
@@ -229,6 +239,141 @@ def parse_handle_from_url(channel_url: str) -> str | None:
     return None
 
 
+def clean_ytdlp_channel_title(value: str | None) -> str | None:
+    if not value:
+        return None
+    return re.sub(r"\s+-\s+Videos$", "", value).strip() or None
+
+
+def parse_ytdlp_upload_date(value: str | None) -> str | None:
+    if not value or not re.fullmatch(r"\d{8}", value):
+        return None
+    return f"{value[:4]}-{value[4:6]}-{value[6:8]}T00:00:00+00:00"
+
+
+def best_thumbnail_url(thumbnails: list[dict[str, Any]] | None) -> str | None:
+    if not thumbnails:
+        return None
+    for thumbnail in reversed(thumbnails):
+        url = thumbnail.get("url")
+        if url:
+            return url
+    return None
+
+
+def absolute_video_url(entry: dict[str, Any], video_id: str) -> str:
+    for key in ("webpage_url", "url"):
+        value = entry.get(key)
+        if isinstance(value, str) and value.startswith(("http://", "https://")):
+            return value
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def map_ytdlp_preview(
+    info: dict[str, Any],
+    videos_url: str,
+    *,
+    limit: int = 12,
+) -> dict[str, Any]:
+    channel_id = info.get("channel_id") or info.get("id")
+    if not channel_id:
+        raise ChannelFetchError(
+            "channel_id_not_found",
+            "We could not find a channel ID on this YouTube page.",
+            422,
+        )
+
+    title = clean_ytdlp_channel_title(
+        info.get("channel")
+        or info.get("uploader")
+        or info.get("playlist_uploader")
+        or info.get("title")
+    )
+    channel = {
+        "channelId": channel_id,
+        "title": title,
+        "handle": parse_handle_from_url(videos_url),
+        "thumbnailUrl": best_thumbnail_url(info.get("thumbnails")),
+        "url": f"https://www.youtube.com/channel/{channel_id}",
+        "source": "yt_dlp",
+    }
+
+    videos: list[dict[str, Any]] = []
+    for entry in (info.get("entries") or [])[:limit]:
+        if not isinstance(entry, dict):
+            continue
+        video_id = entry.get("id") or extract_video_id(entry.get("url") or "")
+        if not video_id:
+            continue
+
+        duration = entry.get("duration")
+        duration_seconds = duration if isinstance(duration, (int, float)) else None
+        videos.append(
+            {
+                "videoId": video_id,
+                "title": entry.get("title") or "",
+                "url": absolute_video_url(entry, video_id),
+                "thumbnailUrl": build_high_quality_thumbnail(video_id),
+                "publishedAt": parse_ytdlp_upload_date(entry.get("upload_date")),
+                "updatedAt": None,
+                "description": entry.get("description"),
+                "durationSeconds": duration_seconds,
+            }
+        )
+
+    return {
+        "ok": True,
+        "source": "yt_dlp",
+        "channel": channel,
+        "videos": videos,
+    }
+
+
+def build_proxy_url() -> str | None:
+    username = os.getenv("PROXY_USERNAME")
+    password = os.getenv("PROXY_PASSWORD")
+    host = os.getenv("PROXY_HOST", "geo.iproyal.com")
+    port = os.getenv("PROXY_PORT", "12321")
+    if not username or not password:
+        return None
+    return f"http://{username}:{password}@{host}:{port}"
+
+
+def fetch_channel_preview_with_ytdlp(channel_url: str, *, limit: int = 12) -> dict[str, Any]:
+    videos_url = normalize_channel_videos_url(channel_url)
+    options: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "playlistend": limit,
+        "skip_download": True,
+        "socket_timeout": DEFAULT_TIMEOUT_SECONDS,
+    }
+    proxy_url = build_proxy_url()
+    if proxy_url:
+        options["proxy"] = proxy_url
+
+    try:
+        with yt_dlp.YoutubeDL(options) as youtube_dl:
+            info = youtube_dl.extract_info(videos_url, download=False)
+    except Exception as error:
+        logger.warning("[channel_ytdlp] extraction failed for %s: %s", videos_url, error)
+        raise ChannelFetchError(
+            "yt_dlp_unavailable",
+            "YouTube channel lookup is temporarily unavailable.",
+            502,
+        ) from error
+
+    if not isinstance(info, dict):
+        raise ChannelFetchError(
+            "channel_id_not_found",
+            "We could not find a channel ID on this YouTube page.",
+            422,
+        )
+
+    return map_ytdlp_preview(info, videos_url, limit=limit)
+
+
 def resolve_channel_from_page(
     channel_url: str,
     *,
@@ -359,13 +504,9 @@ def fetch_channel_rss(
 
 
 def build_proxy_config() -> dict[str, str] | None:
-    username = os.getenv("PROXY_USERNAME")
-    password = os.getenv("PROXY_PASSWORD")
-    host = os.getenv("PROXY_HOST", "geo.iproyal.com")
-    port = os.getenv("PROXY_PORT", "12321")
-    if not username or not password:
+    proxy_url = build_proxy_url()
+    if not proxy_url:
         return None
-    proxy_url = f"http://{username}:{password}@{host}:{port}"
     return {"http": proxy_url, "https": proxy_url}
 
 
@@ -382,6 +523,16 @@ def build_channel_preview(
     if cached:
         logger.info("[channel_preview] cache hit for %s", normalized_url)
         return cached
+
+    try:
+        response = fetch_channel_preview_with_ytdlp(normalized_url, limit=limit)
+        cache_set(cache_key, response)
+        return response
+    except ChannelFetchError as error:
+        logger.warning(
+            "[channel_preview] yt-dlp primary failed with %s; falling back to scrape/rss",
+            error.code,
+        )
 
     channel = resolve_channel_from_page(normalized_url, session=session, proxies=proxies)
     feed_channel, videos = fetch_channel_rss(
